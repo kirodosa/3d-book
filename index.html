@@ -3,20 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>3D Book Widget</title>
+  <title>3D Hardcover Book Widget</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #191919; /* Цвет тёмной темы Notion */
+      background: #191919;
       cursor: grab;
     }
     body:active { cursor: grabbing; }
     canvas { display: block; width: 100%; height: 100%; }
   </style>
-  <!-- Подключаем бесплатный 3D-движок Three.js -->
   <script type="importmap">
     {
       "imports": {
@@ -31,96 +30,273 @@
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-    // 1. Читаем параметры из адресной строки
+    // 1. Параметры из URL
     const params = new URLSearchParams(window.location.search);
-    const frontUrl = params.get('cover'); // Ссылка на переднюю обложку
-    const spineUrl = params.get('spine'); // Ссылка на корешок
-    const backUrl  = params.get('back');  // Ссылка на заднюю обложку
-    const bgHex    = params.get('bg') || '191919'; // Цвет фона (по умолчанию тёмный Notion)
-    const thickness = parseFloat(params.get('thick')) || 0.35; // Толщина книги
+    const frontUrl = params.get('cover');
+    const spineUrl = params.get('spine');
+    const backUrl  = params.get('back');
+    const bgHex    = params.get('bg') || '191919';
+    const thickness = parseFloat(params.get('thick')) || 0.42;
 
     document.body.style.background = '#' + bgHex.replace('#', '');
 
-    // 2. Настраиваем сцену и камеру
+    // 2. Сцена, камера и рендер
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 100);
-    camera.position.set(0, 0.2, 4.6);
+    const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.1, 100);
+
+    // Базовое положение камеры (как на референсе: три четверти, виден корешок слева и верхний обрез)
+    const INITIAL_CAM_POS = new THREE.Vector3(-1.85, 0.72, 4.95);
+    const INITIAL_TARGET  = new THREE.Vector3(0, 0, 0);
+    camera.position.copy(INITIAL_CAM_POS);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
 
-    // 3. Мягкое студийное освещение
-    scene.add(new THREE.AmbientLight(0xffffff, 1.4));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
-    dirLight.position.set(3, 5, 4);
-    scene.add(dirLight);
-    const backLight = new THREE.DirectionalLight(0xffffff, 0.5);
-    backLight.position.set(-3, -2, -4);
-    scene.add(backLight);
+    // 3. Освещение (подчёркивает рельеф переплёта и бороздки корешка)
+    scene.add(new THREE.AmbientLight(0xffffff, 1.35));
 
-    // 4. Загрузчик картинок и процедура создания текстуры страниц
-    const loader = new THREE.TextureLoader();
-    loader.setCrossOrigin('anonymous');
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.4);
+    keyLight.position.set(2.5, 4.5, 4.0);
+    keyLight.castShadow = true;
+    scene.add(keyLight);
 
-    function createPagesTexture() {
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.65);
+    rimLight.position.set(-4.0, 1.5, -2.5);
+    scene.add(rimLight);
+
+    const bottomLight = new THREE.DirectionalLight(0xffffff, 0.35);
+    bottomLight.position.set(0, -4.0, 2.0);
+    scene.add(bottomLight);
+
+    // 4. Автоподбор цвета корешка по обложке
+    function extractDominantColor(image) {
       const canvas = document.createElement('canvas');
-      canvas.width = 64;
-      canvas.height = 64;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#f3efe6';
-      ctx.fillRect(0, 0, 64, 64);
-      ctx.fillStyle = '#ded8ca';
-      for (let i = 0; i < 64; i += 3) {
-        ctx.fillRect(i, 0, 1, 64);
+      canvas.width = 48;
+      canvas.height = 64;
+      ctx.drawImage(image, 0, 0, 48, 64);
+
+      let data;
+      try {
+        data = ctx.getImageData(0, 0, 48, 64).data;
+      } catch (e) {
+        return new THREE.Color(0x2c2c2c);
       }
+
+      const buckets = {};
+      let bestKey = null;
+      let maxScore = -1;
+
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 48; x++) {
+          const i = (y * 48 + x) * 4;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const sat = max === 0 ? 0 : (max - min) / max;
+
+          // Группируем похожие оттенки
+          const qr = Math.round(r / 24) * 24;
+          const qg = Math.round(g / 24) * 24;
+          const qb = Math.round(b / 24) * 24;
+          const key = `${qr},${qg},${qb}`;
+
+          if (!buckets[key]) buckets[key] = { r: 0, g: 0, b: 0, score: 0 };
+
+          // Даём больший вес пикселям у левого края (рядом с корешком) и насыщенным тонам
+          const edgeWeight = x < 12 ? 1.8 : 1.0;
+          const colorWeight = (0.4 + sat * 1.6) * edgeWeight;
+
+          buckets[key].r += r * colorWeight;
+          buckets[key].g += g * colorWeight;
+          buckets[key].b += b * colorWeight;
+          buckets[key].score += colorWeight;
+
+          if (buckets[key].score > maxScore) {
+            maxScore = buckets[key].score;
+            bestKey = key;
+          }
+        }
+      }
+
+      if (!bestKey) return new THREE.Color(0x2c2c2c);
+      const win = buckets[bestKey];
+      const color = new THREE.Color(
+        (win.r / win.score) / 255,
+        (win.g / win.score) / 255,
+        (win.b / win.score) / 255
+      );
+      // Слегка приглушаем яркость, чтобы переплёт выглядел благородно
+      color.multiplyScalar(0.88);
+      return color;
+    }
+
+    // 5. Текстуры страниц (линии строго параллельны плоскостям листов!)
+    function createPagesTexture(horizontalLines) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#f2ede2';
+      ctx.fillRect(0, 0, 128, 128);
+
+      for (let i = 0; i < 128; i += 2) {
+        ctx.fillStyle = i % 4 === 0 ? '#dfd7c5' : '#e8e1d1';
+        if (horizontalLines) {
+          // Для верхнего и нижнего обрезов (линии идут вдоль ширины книги)
+          ctx.fillRect(0, i, 128, 1);
+        } else {
+          // Для переднего вертикального обреза (линии идут вдоль высоты книги)
+          ctx.fillRect(i, 0, 1, 128);
+        }
+      }
+
       const tex = new THREE.CanvasTexture(canvas);
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
       return tex;
     }
 
-    function loadCoverMaterial(url, fallbackColor) {
-      if (!url) return new THREE.MeshStandardMaterial({ color: fallbackColor, roughness: 0.6 });
-      const tex = loader.load(url);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45 });
+    const pagesSideMat   = new THREE.MeshStandardMaterial({ map: createPagesTexture(false), roughness: 0.85 });
+    const pagesTopBotMat = new THREE.MeshStandardMaterial({ map: createPagesTexture(true),  roughness: 0.85 });
+    const pagesInnerMat  = new THREE.MeshStandardMaterial({ color: 0xe8e1d1, roughness: 0.9 });
+
+    // 6. Сборка твёрдого переплёта
+    const bookGroup = new THREE.Group();
+    scene.add(bookGroup);
+
+    const coverW = 2.05;
+    const coverH = 3.05;
+    const boardThick = 0.042; // Толщина картонной крышки
+    const overhang = 0.055;   // Выступ крышки за пределы бумажного блока
+    const hingeW = 0.055;     // Ширина бороздки (шарнира) у корешка
+
+    const innerThick = Math.max(0.18, thickness - boardThick * 2);
+    const pageW = coverW - overhang;
+    const pageH = coverH - overhang * 2;
+
+    // Общий материал для картона переплёта (перекрасится после загрузки обложки)
+    const bindingMat = new THREE.MeshStandardMaterial({ color: 0x2c2c2c, roughness: 0.55 });
+    const frontMat   = new THREE.MeshStandardMaterial({ color: 0x3b3b3b, roughness: 0.45 });
+    const backMat    = bindingMat.clone();
+    const spineMat   = bindingMat.clone();
+
+    const loader = new THREE.TextureLoader();
+    loader.setCrossOrigin('anonymous');
+
+    if (frontUrl) {
+      loader.load(frontUrl, (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        frontMat.map = tex;
+        frontMat.color.setHex(0xffffff);
+        frontMat.needsUpdate = true;
+
+        const autoColor = extractDominantColor(tex.image);
+        bindingMat.color.copy(autoColor);
+        if (!backUrl)  backMat.color.copy(autoColor);
+        if (!spineUrl) spineMat.color.copy(autoColor);
+      });
     }
 
-    const pagesMat = new THREE.MeshStandardMaterial({ map: createPagesTexture(), roughness: 0.85 });
+    if (backUrl) {
+      loader.load(backUrl, (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        backMat.map = tex;
+        backMat.color.setHex(0xffffff);
+        backMat.needsUpdate = true;
+      });
+    }
 
-    // Порядок граней куба в Three.js:
-    // 0: правый бок (страницы), 1: левый бок (корешок),
-    // 2: верх (страницы), 3: низ (страницы),
-    // 4: перед (обложка), 5: зад (задняя обложка)
-    const materials = [
-      pagesMat,
-      loadCoverMaterial(spineUrl, 0x2c2c2c),
-      pagesMat,
-      pagesMat,
-      loadCoverMaterial(frontUrl, 0x3b3b3b),
-      loadCoverMaterial(backUrl, 0x2c2c2c)
+    if (spineUrl) {
+      loader.load(spineUrl, (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        spineMat.map = tex;
+        spineMat.color.setHex(0xffffff);
+        spineMat.needsUpdate = true;
+      });
+    }
+
+    // А. Бумажный блок (утоплен внутрь переплёта)
+    const pagesGeo = new THREE.BoxGeometry(pageW, pageH, innerThick);
+    const pagesMaterials = [
+      pagesSideMat,   // Правый обрез (вертикальные линии страниц)
+      pagesInnerMat,  // Левый торец у корешка
+      pagesTopBotMat, // Верхний обрез (горизонтальные линии страниц)
+      pagesTopBotMat, // Нижний обрез (горизонтальные линии страниц)
+      pagesInnerMat,
+      pagesInnerMat
     ];
+    const pagesMesh = new THREE.Mesh(pagesGeo, pagesMaterials);
+    pagesMesh.position.x = -overhang / 2;
+    bookGroup.add(pagesMesh);
 
-    // Пропорции стандартной книги: ширина 2.0, высота 3.0
-    const geometry = new THREE.BoxGeometry(2.0, 3.0, thickness);
-    const book = new THREE.Mesh(geometry, materials);
-    // Слегка поворачиваем книгу при старте, чтобы сразу был виден объём
-    book.rotation.y = 0.35;
-    book.rotation.x = 0.08;
-    scene.add(book);
+    // Б. Передняя крышка переплёта (с бороздкой у корешка)
+    const frontBoardW = coverW - hingeW;
+    const frontBoardGeo = new THREE.BoxGeometry(frontBoardW, coverH, boardThick);
+    const frontBoard = new THREE.Mesh(frontBoardGeo, [
+      bindingMat, bindingMat, bindingMat, bindingMat, frontMat, bindingMat
+    ]);
+    frontBoard.position.set(hingeW / 2, 0, innerThick / 2 + boardThick / 2);
+    bookGroup.add(frontBoard);
 
-    // 5. Управление мышью (вращение с плавной инерцией)
+    // Утопленный шарнир (биговка) спереди
+    const hingeGeo = new THREE.BoxGeometry(hingeW + 0.01, coverH, boardThick * 0.62);
+    const frontHinge = new THREE.Mesh(hingeGeo, bindingMat);
+    frontHinge.position.set(-coverW / 2 + hingeW / 2, 0, innerThick / 2 + boardThick * 0.31);
+    bookGroup.add(frontHinge);
+
+    // В. Задняя крышка переплёта (с бороздкой у корешка)
+    const backBoardGeo = new THREE.BoxGeometry(frontBoardW, coverH, boardThick);
+    const backBoard = new THREE.Mesh(backBoardGeo, [
+      bindingMat, bindingMat, bindingMat, bindingMat, bindingMat, backMat
+    ]);
+    backBoard.position.set(hingeW / 2, 0, -(innerThick / 2 + boardThick / 2));
+    bookGroup.add(backBoard);
+
+    const backHinge = new THREE.Mesh(hingeGeo, bindingMat);
+    backHinge.position.set(-coverW / 2 + hingeW / 2, 0, -(innerThick / 2 + boardThick * 0.31));
+    bookGroup.add(backHinge);
+
+    // Г. Корешок твёрдого переплёта
+    const spineGeo = new THREE.BoxGeometry(boardThick, coverH, thickness);
+    const spineMesh = new THREE.Mesh(spineGeo, [
+      bindingMat, spineMat, bindingMat, bindingMat, bindingMat, bindingMat
+    ]);
+    spineMesh.position.set(-coverW / 2 - boardThick / 2 + 0.005, 0, 0);
+    bookGroup.add(spineMesh);
+
+    // 7. Управление вращением и автовозврат в исходное положение
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.06;
+    controls.dampingFactor = 0.07;
     controls.enablePan = false;
-    controls.minDistance = 2.8;
-    controls.maxDistance = 7.5;
+    controls.minDistance = 3.0;
+    controls.maxDistance = 8.0;
 
-    // Адаптация при изменении размера окна в Notion
+    let isInteracting = false;
+    let shouldReturn = false;
+    let returnTimer = null;
+
+    controls.addEventListener('start', () => {
+      isInteracting = true;
+      shouldReturn = false;
+      if (returnTimer) clearTimeout(returnTimer);
+    });
+
+    controls.addEventListener('end', () => {
+      isInteracting = false;
+      // Пауза 0.45 сек после отпускания мыши, затем плавный возврат
+      returnTimer = setTimeout(() => {
+        shouldReturn = true;
+      }, 450);
+    });
+
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
@@ -129,6 +305,18 @@
 
     function animate() {
       requestAnimationFrame(animate);
+
+      if (shouldReturn && !isInteracting) {
+        camera.position.lerp(INITIAL_CAM_POS, 0.06);
+        controls.target.lerp(INITIAL_TARGET, 0.06);
+
+        if (camera.position.distanceTo(INITIAL_CAM_POS) < 0.005) {
+          camera.position.copy(INITIAL_CAM_POS);
+          controls.target.copy(INITIAL_TARGET);
+          shouldReturn = false;
+        }
+      }
+
       controls.update();
       renderer.render(scene, camera);
     }
