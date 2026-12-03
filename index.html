@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Book Widget</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #191919; /* Цвет тёмной темы Notion */
+      cursor: grab;
+    }
+    body:active { cursor: grabbing; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+  <!-- Подключаем бесплатный 3D-движок Three.js -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // 1. Читаем параметры из адресной строки
+    const params = new URLSearchParams(window.location.search);
+    const frontUrl = params.get('cover'); // Ссылка на переднюю обложку
+    const spineUrl = params.get('spine'); // Ссылка на корешок
+    const backUrl  = params.get('back');  // Ссылка на заднюю обложку
+    const bgHex    = params.get('bg') || '191919'; // Цвет фона (по умолчанию тёмный Notion)
+    const thickness = parseFloat(params.get('thick')) || 0.35; // Толщина книги
+
+    document.body.style.background = '#' + bgHex.replace('#', '');
+
+    // 2. Настраиваем сцену и камеру
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 0.2, 4.6);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.body.appendChild(renderer.domElement);
+
+    // 3. Мягкое студийное освещение
+    scene.add(new THREE.AmbientLight(0xffffff, 1.4));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(3, 5, 4);
+    scene.add(dirLight);
+    const backLight = new THREE.DirectionalLight(0xffffff, 0.5);
+    backLight.position.set(-3, -2, -4);
+    scene.add(backLight);
+
+    // 4. Загрузчик картинок и процедура создания текстуры страниц
+    const loader = new THREE.TextureLoader();
+    loader.setCrossOrigin('anonymous');
+
+    function createPagesTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#f3efe6';
+      ctx.fillRect(0, 0, 64, 64);
+      ctx.fillStyle = '#ded8ca';
+      for (let i = 0; i < 64; i += 3) {
+        ctx.fillRect(i, 0, 1, 64);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    function loadCoverMaterial(url, fallbackColor) {
+      if (!url) return new THREE.MeshStandardMaterial({ color: fallbackColor, roughness: 0.6 });
+      const tex = loader.load(url);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45 });
+    }
+
+    const pagesMat = new THREE.MeshStandardMaterial({ map: createPagesTexture(), roughness: 0.85 });
+
+    // Порядок граней куба в Three.js:
+    // 0: правый бок (страницы), 1: левый бок (корешок),
+    // 2: верх (страницы), 3: низ (страницы),
+    // 4: перед (обложка), 5: зад (задняя обложка)
+    const materials = [
+      pagesMat,
+      loadCoverMaterial(spineUrl, 0x2c2c2c),
+      pagesMat,
+      pagesMat,
+      loadCoverMaterial(frontUrl, 0x3b3b3b),
+      loadCoverMaterial(backUrl, 0x2c2c2c)
+    ];
+
+    // Пропорции стандартной книги: ширина 2.0, высота 3.0
+    const geometry = new THREE.BoxGeometry(2.0, 3.0, thickness);
+    const book = new THREE.Mesh(geometry, materials);
+    // Слегка поворачиваем книгу при старте, чтобы сразу был виден объём
+    book.rotation.y = 0.35;
+    book.rotation.x = 0.08;
+    scene.add(book);
+
+    // 5. Управление мышью (вращение с плавной инерцией)
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.enablePan = false;
+    controls.minDistance = 2.8;
+    controls.maxDistance = 7.5;
+
+    // Адаптация при изменении размера окна в Notion
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>
